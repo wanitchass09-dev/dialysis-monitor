@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบติดตามเตียงฟอกไตออนไลน์</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;700;800&display=swap');
+        body { font-family: 'Sarabun', sans-serif; }
+        .bed-occupied { background-color: #2563eb; color: white; box-shadow: 0 4px 6px -1px rgba(37, 99, 235, 0.2); }
+        .bed-free { background-color: #e2e8f0; color: #94a3b8; }
+        .pulse-animation { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .7; } }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+
+    <div class="max-w-6xl mx-auto p-4 md:p-8">
+        <!-- Header -->
+        <header class="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4 bg-white p-6 rounded-[2rem] shadow-sm border border-slate-100">
+            <div class="flex items-center gap-4">
+                <div class="p-3 bg-blue-600 rounded-2xl text-white shadow-lg">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-2xl font-black text-slate-800 tracking-tight">DIALYSIS BED MONITOR</h1>
+                    <p class="text-slate-500 text-sm font-medium">ระบบติดตามเตียงว่างรายสัปดาห์</p>
+                </div>
+            </div>
+            
+            <div class="flex flex-wrap gap-3 w-full md:w-auto">
+                <div class="bg-slate-50 px-4 py-2 rounded-xl border border-slate-200 flex items-center gap-2">
+                    <span class="text-[10px] font-black text-slate-400 uppercase">หน่วยงาน:</span>
+                    <select id="branchFilter" onchange="updateView()" class="bg-transparent outline-none font-bold text-blue-600 text-sm cursor-pointer"></select>
+                </div>
+                <button onclick="fetchData()" class="bg-blue-600 text-white px-6 py-2 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-md">🔄 อัปเดต</button>
+            </div>
+        </header>
+
+        <!-- KPI Summary -->
+        <div id="summaryCards" class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            <!-- Summary will be injected here -->
+        </div>
+
+        <!-- Date Selector -->
+        <div id="dateSelector" class="flex flex-wrap gap-2 mb-6">
+            <!-- Dates will be injected here -->
+        </div>
+
+        <!-- Bed Visualization Area -->
+        <div id="bedArea" class="space-y-8">
+            <!-- Shifts and Bed Icons will be injected here -->
+        </div>
+    </div>
+
+    <!-- Loading -->
+    <div id="loading" class="fixed inset-0 bg-white/80 z-50 flex flex-col items-center justify-center hidden">
+        <div class="w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-4"></div>
+        <p class="text-blue-900 font-bold">กำลังโหลดข้อมูลเตียง...</p>
+    </div>
+
+    <script>
+        // *** แก้ไขตรงนี้: ใส่ ID ของ Google Sheets ของคุณ ***
+        const SHEET_ID = '1Lwo68TGa7h1r00rEFg-JEj9jHcvb1i6qJnSq4uLMmNg'; 
+        const SHEET_NAME = 'Sheet1'; 
+
+        let allData = [];
+        let selectedDate = '';
+
+        async function fetchData() {
+            if (!SHEET_ID) {
+                alert("กรุณาใส่ SHEET_ID ในโค้ดก่อนครับ");
+                return;
+            }
+            
+            document.getElementById('loading').classList.remove('hidden');
+            const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(SHEET_NAME)}`;
+            
+            try {
+                const response = await fetch(url);
+                const csvText = await response.text();
+                const rows = csvText.split('\n').filter(row => row.trim() !== '').slice(1);
+                
+                allData = rows.map(row => {
+                    const cols = row.split(',').map(c => c.replace(/"/g, '').trim());
+                    return {
+                        date: cols[0],
+                        unit: cols[1],
+                        shift: cols[2],
+                        maxBed: parseInt(cols[3]) || 23,
+                        patientCount: parseInt(cols[4]) || 0
+                    };
+                });
+
+                // Set default date to the latest one
+                if (allData.length > 0) {
+                    const uniqueDates = [...new Set(allData.map(d => d.date))];
+                    selectedDate = uniqueDates[0];
+                    setupFilters(uniqueDates);
+                }
+                updateView();
+            } catch (err) {
+                console.error(err);
+                alert("โหลดข้อมูลไม่สำเร็จ ตรวจสอบการแชร์ชีต");
+            } finally {
+                document.getElementById('loading').classList.add('hidden');
+            }
+        }
+
+        function setupFilters(dates) {
+            const branchSelect = document.getElementById('branchFilter');
+            const currentBranch = branchSelect.value;
+            const branches = [...new Set(allData.map(d => d.unit))];
+            branchSelect.innerHTML = branches.map(b => `<option value="${b}">${b}</option>`).join('');
+            if (branches.includes(currentBranch)) branchSelect.value = currentBranch;
+
+            const dateContainer = document.getElementById('dateSelector');
+            dateContainer.innerHTML = dates.map(d => `
+                <button onclick="setDate('${d}')" class="px-4 py-2 rounded-xl text-xs font-bold border transition-all ${selectedDate === d ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'}">
+                    ${d}
+                </button>
+            `).join('');
+        }
+
+        function setDate(date) {
+            selectedDate = date;
+            const dates = [...new Set(allData.map(d => d.date))];
+            setupFilters(dates);
+            updateView();
+        }
+
+        function updateView() {
+            const unit = document.getElementById('branchFilter').value;
+            const unitData = allData.filter(d => d.unit === unit);
+            const displayData = unitData.filter(d => d.date === selectedDate);
+
+            // Update Summary
+            const totalMax = unitData.reduce((s, i) => s + i.maxBed, 0);
+            const totalPatient = unitData.reduce((s, i) => s + i.patientCount, 0);
+            const free = totalMax - totalPatient;
+
+            document.getElementById('summaryCards').innerHTML = `
+                <div class="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm">
+                    <p class="text-slate-400 text-[10px] font-black uppercase tracking-widest mb-1">เตียงว่างรวมสัปดาห์นี้</p>
+                    <div class="flex items-baseline gap-2"><span class="text-3xl font-black text-emerald-600">${free}</span><span class="text-slate-400 font-bold text-sm">เตียง</span></div>
+                </div>
+                <div class="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm">
+                    <p class="text-slate-400 text-[10px] font-black uppercase tracking-widest mb-1">อัตราครองเตียง</p>
+                    <div class="flex items-baseline gap-2"><span class="text-3xl font-black text-blue-600">${totalMax > 0 ? Math.round((totalPatient/totalMax)*100) : 0}%</span></div>
+                </div>
+                <div class="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm">
+                    <p class="text-slate-400 text-[10px] font-black uppercase tracking-widest mb-1">บันทึกข้อมูลแล้ว</p>
+                    <div class="flex items-baseline gap-2"><span class="text-3xl font-black text-slate-800">${unitData.length}</span><span class="text-slate-400 font-bold text-sm">รอบ</span></div>
+                </div>
+            `;
+
+            // Update Bed Grid
+            const bedArea = document.getElementById('bedArea');
+            bedArea.innerHTML = '';
+
+            displayData.forEach(shift => {
+                let bedsHtml = '';
+                for (let i = 0; i < shift.maxBed; i++) {
+                    const isOccupied = i < shift.patientCount;
+                    bedsHtml += `
+                        <div class="flex flex-col items-center gap-1">
+                            <div class="w-full aspect-square rounded-xl flex items-center justify-center transition-all duration-500 ${isOccupied ? 'bed-occupied pulse-animation' : 'bed-free'}">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                                    <path d="M7 2a2 2 0 00-2 2v1h10V4a2 2 0 00-2-2H7zM5 7a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2v-1h2v1a2 2 0 002 2h2a2 2 0 002-2V9a2 2 0 00-2-2H5z" />
+                                </svg>
+                            </div>
+                            <span class="text-[8px] font-bold text-slate-300">T-${i+1}</span>
+                        </div>
+                    `;
+                }
+
+                bedArea.innerHTML += `
+                    <div class="bg-white rounded-[2.5rem] shadow-sm border border-slate-100 overflow-hidden">
+                        <div class="px-8 py-5 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center">
+                            <div><span class="text-[10px] font-black text-blue-600 uppercase tracking-widest">${shift.unit}</span><h3 class="text-lg font-black text-slate-800">${shift.shift}</h3></div>
+                            <div class="text-right text-xs font-bold text-slate-400">ว่าง ${shift.maxBed - shift.patientCount} จาก ${shift.maxBed} เตียง</div>
+                        </div>
+                        <div class="p-8">
+                            <div class="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-12 gap-4">
+                                ${bedsHtml}
+                            </div>
+                            <div class="mt-8 pt-6 border-t border-slate-50 flex gap-6">
+                                <div class="flex items-center gap-2"><div class="w-3 h-3 bg-blue-600 rounded-full"></div><span class="text-xs font-bold text-slate-500">มีคนไข้</span></div>
+                                <div class="flex items-center gap-2"><div class="w-3 h-3 bg-slate-200 rounded-full"></div><span class="text-xs font-bold text-slate-500">เตียงว่าง (สีเทา)</span></div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            });
+        }
+
+        window.onload = fetchData;
+    </script>
+</body>
+</html>
